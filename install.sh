@@ -10,4 +10,4 @@ pkg install -y curl jq android-tools python coreutils
 mkdir -p "$APP_DIR"
 curl -fL "$BASE/dist/ECLIPSE-BYPASS" -o "$APP_DIR/ECLIPSE-BYPASS"
 chmod 700 "$APP_DIR/ECLIPSE-BYPASS"
-exec bash "$APP_DIR/ECLIPSE-BYPASS"
+exec bash "$APP_DIR/ECLIPSE-BYPASS" </dev/tty
