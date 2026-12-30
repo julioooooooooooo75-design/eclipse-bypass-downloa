@@ -4,6 +4,7 @@ REPO="julioooooooooooo75-design/eclipse-bypass-downloa"
 BRANCH="main"
 BASE="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
 APP_DIR="$HOME/.passer-termux"
+# Fetches the latest protected build from the distribution repository.
 
 pkg update -y
 pkg install -y curl jq android-tools python coreutils
