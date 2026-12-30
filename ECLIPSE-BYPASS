@@ -1,0 +1,129 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -u
+
+API_URL="https://eclipse-bypass-auth.squareweb.app/api/v1/auth/login"
+APP_ID="ECLIPSE-iOS"
+DISCORD_URL="https://discord.gg/CRcbHPUWx"
+BASE_DIR="${HOME}/.passer-termux"
+mkdir -p "$BASE_DIR"
+
+need_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+install_dependencies() {
+  local missing=0 cmd
+  for cmd in curl jq adb figlet; do
+    if ! need_cmd "$cmd"; then missing=1; fi
+  done
+  [ "$missing" -eq 0 ] && return 0
+
+  if ! need_cmd pkg; then
+    printf 'Este instalador precisa ser executado dentro do Termux.\n'
+    exit 1
+  fi
+
+  printf 'Instalando dependências necessárias...\n'
+  if ! pkg install -y curl jq android-tools figlet; then
+    printf 'Falha ao instalar dependências. Verifique a conexão e tente novamente.\n'
+    exit 1
+  fi
+
+  for cmd in curl jq adb; do
+    if ! need_cmd "$cmd"; then
+      printf 'A dependência %s não foi instalada corretamente.\n' "$cmd"
+      exit 1
+    fi
+  done
+}
+
+header() {
+  clear 2>/dev/null || true
+  if need_cmd figlet; then
+    figlet -f slant "ECLIPSE" 2>/dev/null || printf '\nECLIPSE BYPASS\n'
+  else
+    printf '\n================================\n       ECLIPSE BYPASS\n         REPLAY PASSER\n================================\n'
+  fi
+  printf 'Discord: %s\n\n' "$DISCORD_URL"
+}
+
+auth_login() {
+  local key response ok err
+  while true; do
+    header
+    printf 'LOGIN — informe sua KEY\n> '
+    IFS= read -r -s key
+    printf '\n'
+    if [ -z "$key" ]; then
+      printf 'KEY vazia. Tente novamente.\n'
+      sleep 2
+      continue
+    fi
+    response="$(curl -sS --connect-timeout 10 --max-time 20 -X POST "$API_URL" \
+      -H 'Content-Type: application/json' \
+      --data "$(jq -n --arg appId "$APP_ID" --arg key "$key" '{appId:$appId,key:$key}')" 2>/dev/null)" || response=""
+    ok="$(printf '%s' "$response" | jq -r '.ok // false' 2>/dev/null)"
+    if [ "$ok" = "true" ]; then
+      unset key response
+      printf '\nKEY validada.\n'
+      sleep 1
+      return 0
+    fi
+    err="$(printf '%s' "$response" | jq -r '.error // empty' 2>/dev/null)"
+    [ -n "$err" ] || err="Não foi possível validar a KEY. Verifique a conexão e o App ID."
+    printf '\nAcesso negado: %s\n' "$err"
+    unset key response
+    sleep 3
+  done
+}
+
+pair_device() {
+  header
+  printf 'PAREAMENTO ADB WIRELESS\n'
+  printf 'Abra Opções do desenvolvedor > Depuração sem fio > Parear dispositivo.\n'
+  printf 'Endereço e porta de PAREAMENTO (ex.: 192.168.0.10:37123): '
+  IFS= read -r pair_addr
+  printf 'Código de pareamento: '
+  IFS= read -r pair_code
+  if ! adb pair "$pair_addr" "$pair_code"; then
+    printf 'Falha no pareamento. Confira endereço, porta e código.\n'
+    read -r -p 'Enter para continuar...'
+    return 1
+  fi
+  printf '\nAgora informe o endereço e a porta de CONEXÃO exibidos na tela principal de Depuração sem fio.\n'
+  printf 'Endereço de conexão (ex.: 192.168.0.10:42111): '
+  IFS= read -r device_addr
+  if adb connect "$device_addr"; then
+    printf '%s\n' "$device_addr" > "$BASE_DIR/device"
+    printf 'Dispositivo conectado: %s\n' "$device_addr"
+  else
+    printf 'Não foi possível conectar ao dispositivo.\n'
+  fi
+  read -r -p 'Enter para continuar...'
+}
+
+show_devices() {
+  header
+  adb devices
+  printf '\n'
+  read -r -p 'Enter para continuar...'
+}
+
+main_menu() {
+  while true; do
+    header
+    printf '1) Parear/conectar dispositivo\n'
+    printf '2) Ver dispositivos ADB\n'
+    printf '0) Sair\n\n'
+    printf 'Escolha: '
+    IFS= read -r choice
+    case "$choice" in
+      1) pair_device ;;
+      2) show_devices ;;
+      0) exit 0 ;;
+      *) printf 'Opção inválida.\n'; sleep 1 ;;
+    esac
+  done
+}
+
+install_dependencies
+auth_login
+main_menu
