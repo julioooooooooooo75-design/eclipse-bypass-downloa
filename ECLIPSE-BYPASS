@@ -1,0 +1,358 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# ECLIPSE BYPASS — REPLAY PASSER
+# Monitoramento ADB Wireless local (um unico Android).
+set -Eeuo pipefail
+umask 077
+
+API_URL="https://eclipse-bypass-auth.squareweb.app/api/v1/auth/login"
+APP_ID="ECLIPSE-iOS"
+DISCORD_URL="https://discord.gg/CRcbHPUWx"
+BASE_DIR="${HOME}/.passer-termux"
+CONFIG="$BASE_DIR/config"
+LOG_FILE="$BASE_DIR/monitor.log"
+PID_FILE="$BASE_DIR/monitor.pid"
+mkdir -p "$BASE_DIR"
+
+log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$LOG_FILE"; }
+need_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+install_dependencies() {
+  local p
+  for p in curl jq adb python sha256sum; do
+    if ! need_cmd "$p"; then
+      printf 'Instalando dependências (%s)...\n' "$p"
+      pkg install -y curl jq android-tools python coreutils || {
+        echo "Falha ao instalar dependências."; exit 1;
+      }
+      break
+    fi
+  done
+  for p in curl jq adb python3; do
+    need_cmd "$p" || { echo "Dependência ausente: $p"; exit 1; }
+  done
+}
+
+header() {
+  clear 2>/dev/null || true
+  if need_cmd figlet; then figlet -f slant ECLIPSE 2>/dev/null || true; else echo 'ECLIPSE BYPASS'; fi
+  echo 'REPLAY PASSER'
+  echo "Discord: $DISCORD_URL"
+  echo
+}
+
+auth_login() {
+  local key payload response ok err
+  while :; do
+    header
+    printf 'LOGIN — informe sua KEY\n> '
+    IFS= read -r -s key; echo
+    [ -n "$key" ] || { echo 'KEY vazia.'; sleep 2; continue; }
+    payload="$(jq -cn --arg appId "$APP_ID" --arg key "$key" '{appId:$appId,key:$key}')"
+    if ! response="$(curl -fsS --connect-timeout 10 --max-time 25 "$API_URL" \
+      -H 'Content-Type: application/json' -d "$payload" 2>/dev/null)"; then response=''; fi
+    ok="$(printf '%s' "$response" | jq -r '.ok // false' 2>/dev/null || echo false)"
+    if [ "$ok" = true ]; then unset key payload response; echo 'KEY validada.'; sleep 1; return; fi
+    err="$(printf '%s' "$response" | jq -r '.error // empty' 2>/dev/null || true)"
+    echo "Acesso negado: ${err:-não foi possível validar a KEY}"; unset key payload response; sleep 3
+  done
+}
+
+load_config() { [ -f "$CONFIG" ] && . "$CONFIG" || true; }
+save_config() {
+  umask 077
+  local tmp="$CONFIG.tmp"
+  {
+    printf "SOURCE_VERSION='%s'\n" "$SOURCE_VERSION"
+    printf "DEST_VERSION='%s'\n" "$DEST_VERSION"
+    printf "DEVICE_ADDR='%s'\n" "${DEVICE_ADDR:-}"
+  } > "$tmp"
+  mv "$tmp" "$CONFIG"
+}
+pkg_for() {
+  case "$1" in normal) echo com.dts.freefireth ;; max) echo com.dts.freefiremax ;; *) return 1 ;; esac
+}
+replay_dir() { printf '/sdcard/Android/data/%s/files/MReplays' "$(pkg_for "$1")"; }
+
+pair_device() {
+  header
+  echo 'Ative Depuração sem fio > Parear dispositivo.'
+  read -r -p 'IP:PORTA DE PAREAMENTO: ' pair_addr
+  read -r -p 'Código de pareamento: ' pair_code
+  adb pair "$pair_addr" "$pair_code" || { echo 'Pareamento falhou.'; read -r -p 'Enter...'; return; }
+  read -r -p 'IP:PORTA DE CONEXÃO (tela principal): ' DEVICE_ADDR
+  adb connect "$DEVICE_ADDR" || { echo 'Conexão falhou.'; read -r -p 'Enter...'; return; }
+  save_config
+  echo 'ADB conectado e salvo.'; read -r -p 'Enter...'
+}
+choose_games() {
+  header
+  echo 'FF DE ORIGEM'; echo '1) Free Fire Normal'; echo '2) Free Fire MAX'
+  read -r -p '> ' v
+  case "$v" in 1) SOURCE_VERSION=normal ;; 2) SOURCE_VERSION=max ;; *) echo 'Opção inválida'; sleep 2; return ;; esac
+  echo; echo 'FF DE DESTINO'; echo '1) Free Fire Normal'; echo '2) Free Fire MAX'
+  read -r -p '> ' v
+  case "$v" in 1) DEST_VERSION=normal ;; 2) DEST_VERSION=max ;; *) echo 'Opção inválida'; sleep 2; return ;; esac
+  if [ "$SOURCE_VERSION" = "$DEST_VERSION" ]; then echo 'Origem e destino devem ser diferentes.'; sleep 2; return; fi
+  load_config; save_config
+  echo "Configurado: $SOURCE_VERSION -> $DEST_VERSION"; read -r -p 'Enter...'
+}
+
+adb_ready() {
+  load_config
+  [ -n "${DEVICE_ADDR:-}" ] && adb connect "$DEVICE_ADDR" >/dev/null 2>&1 || true
+  adb devices | awk 'NR>1 && $2=="device"{ok=1} END{exit !ok}'
+}
+adb_shell() { adb -s "$DEVICE_ADDR" shell "$@"; }
+remote_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# Port fiel das rotinas ReplayTransfer::findReplayBase / prepareJson /
+# transferBuffersToDevice / syncStatReplay do projeto C++.
+find_replay_base() {
+  local dst_dir="$1" suffix="$2" result
+  result="$(adb_shell "find '$dst_dir' -maxdepth 1 -type f -name '*${suffix}' 2>/dev/null | head -n 1" 2>/dev/null | tr -d '\r' || true)"
+  if [[ "$result" == *.bin ]] && adb_shell "test -f '${result%.bin}.json'" >/dev/null 2>&1; then
+    printf '%s\n%s' "$result" "${result%.bin}.json"
+    return 0
+  fi
+  result="$(adb_shell "for J in \$(ls -tr1 '$dst_dir'/*.json 2>/dev/null); do B=\\"\${J%.json}.bin\\"; if [ -f \\"\$B\\" ]; then printf '%s\\n%s' \\"\$B\\" \\"\$J\\"; break; fi; done" 2>/dev/null | tr -d '\r' || true)"
+  if printf '%s' "$result" | grep -q '\.bin'; then printf '%s' "$result"; return 0; fi
+  result="$(adb_shell "for J in \$(ls -t1 '$dst_dir'/*.json 2>/dev/null); do B=\\"\${J%.json}.bin\\"; if [ -f \\"\$B\\" ]; then printf '%s\\n%s' \\"\$B\\" \\"\$J\\"; break; fi; done" 2>/dev/null | tr -d '\r' || true)"
+  printf '%s' "$result" | grep -q '\.bin' || return 1
+  printf '%s' "$result"
+}
+
+prepare_json() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import json,sys
+src_path,base_path,bin_name,out=sys.argv[1:]
+src_raw=open(src_path,'rb').read()
+base_raw=open(base_path,'rb').read()
+src_clean=src_raw[3:] if src_raw.startswith(b'\xef\xbb\xbf') else src_raw
+base_clean=base_raw[3:] if base_raw.startswith(b'\xef\xbb\xbf') else base_raw
+try: src=json.loads(src_clean.decode('utf-8'))
+except Exception as e: raise SystemExit("JSON de origem inválido: "+str(e))
+try: base=json.loads(base_clean.decode('utf-8'))
+except Exception: base=None
+if isinstance(src,dict):
+    if isinstance(base,dict) and 'Version' in base: src['Version']=base['Version']
+    match_dt=bin_name
+    if match_dt.endswith('_rep.bin'): match_dt=match_dt[:-8]
+    elif match_dt.endswith('.bin'): match_dt=match_dt[:-4]
+    src.update({'MatchDateTime':match_dt,'MatchDateShowTime':match_dt,
+                'IsEmulatorPool':False,'Is1POptimized':True,
+                'is_saved':False,'IsSaved':False,'FileName':bin_name})
+    data=json.dumps(src,separators=(',',':'),ensure_ascii=False).encode()
+else:
+    data=src_raw
+open(out,'wb').write(data)
+PY
+}
+
+sync_stat_replay() {
+  local dst_dir="$1" bin_path="$2" json_path="$3" suffix="$4"
+  local marker result line
+  marker="$(date +%s%N)"
+  result="$(adb_shell "
+REPLAY_DIR='$dst_dir'; NEW_BIN='$bin_path'; NEW_JSON='$json_path'; TAIL='$suffix';
+TMP_BIN=\\"\${REPLAY_DIR}/.tmp_kabe_${marker}.bin\\";
+TMP_JSON=\\"\${REPLAY_DIR}/.tmp_kabe_${marker}.json\\";
+NEW_NAME=\${NEW_BIN##*/}; MATCH_DT=\${NEW_NAME%_rep.bin};
+SYNC_OK=0; TRIES=0;
+while [ \\"\$TRIES\\" -lt 20 ]; do
+ FULL_TS=\$(date +'%Y-%m-%d %H:%M:%S.%N');
+ NAME_TS=\$(echo \\"\$FULL_TS\\" | sed 's/ /-/g; s/:/-/g' | cut -d. -f1);
+ FILE_TS=\\"\${NAME_TS}_\${TAIL}\\";
+ if [ \\"x\$NEW_NAME\\" != \\"x\$FILE_TS\\" ]; then
+  OLD_NAME=\$NEW_NAME; OLD_MATCH_DT=\$MATCH_DT; NEW_NAME=\$FILE_TS; MATCH_DT=\${NEW_NAME%_rep.bin};
+  sed \\"s/\$OLD_MATCH_DT/\$MATCH_DT/g; s/\$OLD_NAME/\$NEW_NAME/g\\" \\"\$NEW_JSON\\" > \\"\$TMP_JSON\\" &&
+  cat \\"\$TMP_JSON\\" > \\"\$NEW_JSON\\" && rm -f \\"\$TMP_JSON\\";
+  NEXT_BIN=\\"\${REPLAY_DIR}/\${NEW_NAME}\\"; NEXT_JSON=\\"\${REPLAY_DIR}/\${NEW_NAME%.bin}.json\\";
+  mv \\"\$NEW_BIN\\" \\"\$NEXT_BIN\\" && mv \\"\$NEW_JSON\\" \\"\$NEXT_JSON\\";
+  NEW_BIN=\$NEXT_BIN; NEW_JSON=\$NEXT_JSON;
+ fi;
+ [ -e \\"\$TMP_BIN\\" ] || touch \\"\$TMP_BIN\\";
+ [ -e \\"\$TMP_JSON\\" ] || touch \\"\$TMP_JSON\\";
+ rm -f \\"\$TMP_BIN\\" \\"\$TMP_JSON\\" & RM_PID=\$!;
+ touch \\"\$NEW_BIN\\" \\"\$NEW_JSON\\"; wait \\"\$RM_PID\\";
+ B_A=\$(stat -c %x \\"\$NEW_BIN\\"); B_M=\$(stat -c %y \\"\$NEW_BIN\\"); B_C=\$(stat -c %z \\"\$NEW_BIN\\");
+ J_A=\$(stat -c %x \\"\$NEW_JSON\\"); J_M=\$(stat -c %y \\"\$NEW_JSON\\"); J_C=\$(stat -c %z \\"\$NEW_JSON\\");
+ D_M=\$(stat -c %y \\"\$REPLAY_DIR\\"); D_C=\$(stat -c %z \\"\$REPLAY_DIR\\");
+ FILE_TS_NAME=\$(stat -c %y \\"\$NEW_BIN\\" | cut -c1-19 | sed 's/ /-/g; s/:/-/g');
+ TRIES=\$((TRIES+1));
+ if [ \\"x\$B_A\\" = \\"x\$B_M\\" ] && [ \\"x\$B_M\\" = \\"x\$B_C\\" ] &&
+ [ \\"x\$B_C\\" = \\"x\$J_A\\" ] && [ \\"x\$J_A\\" = \\"x\$J_M\\" ] &&
+ [ \\"x\$J_M\\" = \\"x\$J_C\\" ] && [ \\"x\$J_C\\" = \\"x\$D_M\\" ] &&
+ [ \\"x\$D_M\\" = \\"x\$D_C\\" ] && [ \\"x\$NAME_TS\\" = \\"x\$FILE_TS_NAME\\" ]; then SYNC_OK=1; break; fi;
+done;
+rm -f \\"\$TMP_BIN\\" \\"\$TMP_JSON\\" 2>/dev/null;
+[ \\"\$SYNC_OK\\" -eq 1 ] || exit 20;
+printf 'TIME_END|%s|%s|%s' \\"\$NEW_BIN\\" \\"\$NEW_JSON\\" \\"\$TRIES\\" " 2>/dev/null | tr -d '\r')" || return 1
+  line="$(printf '%s\n' "$result" | grep '^TIME_END|' | tail -n 1)"
+  [ -n "$line" ] || { log "Sincronização temporal C++ falhou: $result"; return 1; }
+  printf '%s' "$line" | cut -d'|' -f2,3
+}
+
+transfer_pair() {
+  local src_bin="$1" dst_dir="$2" name src_json suffix pair base_bin base_json
+  local work="$BASE_DIR/work" final_bin_name final_json_name final_bin final_json
+  local id_bin_before id_json_before id_bin_after id_json_after
+  local h1 h2 h3 h4
+  name="${src_bin##*/}"; src_json="${src_bin%.bin}.json"
+  [[ "$name" == *_* ]] || { log "Nome de replay sem sufixo válido: $name"; return 1; }
+  suffix="${name#*_}"
+  mkdir -p "$work"; rm -f "$work"/*
+  adb -s "$DEVICE_ADDR" pull "$src_bin" "$work/source.bin" >/dev/null || return 1
+  adb -s "$DEVICE_ADDR" pull "$src_json" "$work/source.json" >/dev/null || return 1
+  [ -s "$work/source.bin" ] && [ -s "$work/source.json" ] || { log "Par BIN/JSON vazio: $name"; return 1; }
+
+  pair="$(find_replay_base "$dst_dir" "$suffix")" || { log "Destino sem replay-base completo (BIN+JSON). Abra o jogo destino e gere um replay primeiro."; return 1; }
+  base_bin="$(printf '%s\n' "$pair" | sed -n '1p')"
+  base_json="$(printf '%s\n' "$pair" | sed -n '2p')"
+  [[ "$base_bin" == *.bin && "$base_json" == *.json ]] || { log 'Replay-base inválido.'; return 1; }
+  adb -s "$DEVICE_ADDR" pull "$base_json" "$work/base.json" >/dev/null || return 1
+
+  final_bin_name="$(adb_shell "date +%Y-%m-%d-%H-%M-%S" | tr -d '\r')_${suffix}"
+  [[ "${#final_bin_name}" -ge 20 ]] || { log 'Não foi possível obter a data do Android destino.'; return 1; }
+  final_json_name="${final_bin_name%.bin}.json"
+  final_bin="$dst_dir/$final_bin_name"; final_json="$dst_dir/$final_json_name"
+
+  prepare_json "$work/source.json" "$work/base.json" "$final_bin_name" "$work/prepared.json" || {
+    log "Falha ao preparar JSON conforme C++: $name"; return 1;
+  }
+  id_bin_before="$(adb_shell "stat -c '%i:%u:%g' '$base_bin'" | tr -d '\r')" || return 1
+  id_json_before="$(adb_shell "stat -c '%i:%u:%g' '$base_json'" | tr -d '\r')" || return 1
+  [ -n "$id_bin_before" ] && [ -n "$id_json_before" ] || { log 'Não foi possível ler inode/UID/GID do replay-base.'; return 1; }
+
+  # Preserva inode/UID/GID como no C++: sobrescreve o replay-base e renomeia.
+  adb -s "$DEVICE_ADDR" push "$work/source.bin" "$BASE_DIR/incoming.bin" >/dev/null || return 1
+  adb -s "$DEVICE_ADDR" push "$work/prepared.json" "$BASE_DIR/incoming.json" >/dev/null || return 1
+  adb_shell "cat '$BASE_DIR/incoming.bin' > '$base_bin' && cat '$BASE_DIR/incoming.json' > '$base_json' && rm -f '$BASE_DIR/incoming.bin' '$BASE_DIR/incoming.json'" >/dev/null || return 1
+  if [ "$base_bin" != "$final_bin" ] || [ "$base_json" != "$final_json" ]; then
+    adb_shell "[ ! -e '$final_bin' ] && [ ! -e '$final_json' ] && mv '$base_bin' '$final_bin' && mv '$base_json' '$final_json'" >/dev/null || {
+      log 'Falha ao renomear replay-base para o nome final.'; return 1;
+    }
+  fi
+
+  id_bin_after="$(adb_shell "stat -c '%i:%u:%g' '$final_bin'" | tr -d '\r')" || return 1
+  id_json_after="$(adb_shell "stat -c '%i:%u:%g' '$final_json'" | tr -d '\r')" || return 1
+  [ "$id_bin_before" = "$id_bin_after" ] && [ "$id_json_before" = "$id_json_after" ] || {
+    log 'Inode/UID/GID mudou durante a passagem; transferência interrompida.'; return 1;
+  }
+
+  adb -s "$DEVICE_ADDR" pull "$final_bin" "$work/check.bin" >/dev/null || return 1
+  adb -s "$DEVICE_ADDR" pull "$final_json" "$work/check.json" >/dev/null || return 1
+  h1="$(sha256sum "$work/source.bin" | awk '{print $1}')"; h2="$(sha256sum "$work/check.bin" | awk '{print $1}')"
+  h3="$(sha256sum "$work/prepared.json" | awk '{print $1}')"; h4="$(sha256sum "$work/check.json" | awk '{print $1}')"
+  [ "$h1" = "$h2" ] && [ "$h3" = "$h4" ] || { log 'SHA-256 não coincide após escrita.'; return 1; }
+
+  pair="$(sync_stat_replay "$dst_dir" "$final_bin" "$final_json" "$suffix")" || return 1
+  final_bin="$(printf '%s\n' "$pair" | sed -n '1p')"
+  final_json="$(printf '%s\n' "$pair" | sed -n '2p')"
+  id_bin_after="$(adb_shell "stat -c '%i:%u:%g' '$final_bin'" | tr -d '\r')" || return 1
+  id_json_after="$(adb_shell "stat -c '%i:%u:%g' '$final_json'" | tr -d '\r')" || return 1
+  [ "$id_bin_before" = "$id_bin_after" ] && [ "$id_json_before" = "$id_json_after" ] || {
+    log 'Inode/UID/GID mudou durante sincronização temporal.'; return 1;
+  }
+  log "REPLAY PASSADO COM SUCESSO: $name -> ${final_bin##*/} (SHA-256 e stat sincronizados)"
+}
+
+
+latest_pair() {
+  local dir="$1"
+  adb_shell "for f in \$(ls -t1 '$dir'/*.bin 2>/dev/null); do j=\"\${f%.bin}.json\"; [ -s \"\$j\" ] && { printf '%s\n' \"\$f\"; break; }; done" 2>/dev/null | tr -d '\r'
+}
+stable_pair() {
+  local bin="$1" json="${1%.bin}.json" prev='' now='' count=0
+  while [ "$count" -lt 4 ]; do
+    now="$(adb_shell "stat -c '%s:%Y' '$bin'; stat -c '%s:%Y' '$json'" 2>/dev/null | tr -d '\r' | tr '\n' '|')" || return 1
+    [ -n "$now" ] && [ "$now" = "$prev" ] && count=$((count+1)) || count=0
+    prev="$now"; sleep 2
+  done
+}
+
+monitor_loop() {
+  load_config
+  [ -n "${SOURCE_VERSION:-}" ] && [ -n "${DEST_VERSION:-}" ] || { log 'Origem/destino não configurados'; exit 2; }
+  [ "$SOURCE_VERSION" != "$DEST_VERSION" ] || { log 'Origem e destino iguais'; exit 2; }
+  local src_dir dst_dir candidate state_file
+  src_dir="$(replay_dir "$SOURCE_VERSION")"; dst_dir="$(replay_dir "$DEST_VERSION")"
+  state_file="$BASE_DIR/last_identity"
+  log "Monitor ativo: $SOURCE_VERSION -> $DEST_VERSION"
+  while :; do
+    if ! adb_ready; then log 'ADB desconectado; aguardando'; sleep 8; continue; fi
+    if ! adb_shell "test -d '$src_dir' && test -d '$dst_dir'" >/dev/null 2>&1; then
+      log 'Pastas MReplays não acessíveis. Verifique permissões e se os jogos já criaram as pastas.'
+      sleep 15; continue
+    fi
+    candidate="$(latest_pair "$src_dir" || true)"
+    if [ -n "$candidate" ]; then
+      local identity previous
+      identity="$(adb_shell "stat -c '%n:%s:%Y' '$candidate' '${candidate%.bin}.json'" 2>/dev/null | tr -d '\r' | tr '\n' '|')" || identity=''
+      previous="$(cat "$state_file" 2>/dev/null || true)"
+      if [ -n "$identity" ] && [ "$identity" != "$previous" ] && stable_pair "$candidate"; then
+        if transfer_pair "$candidate" "$src_dir" "$dst_dir"; then
+          printf '%s' "$identity" > "$state_file"
+        else
+          log "Transferência pendente; será tentada novamente: ${candidate##*/}"
+        fi
+      fi
+    fi
+    sleep 3
+  done
+}
+
+start_monitor() {
+  load_config
+  [ -n "${SOURCE_VERSION:-}" ] && [ -n "${DEST_VERSION:-}" ] || { echo 'Escolha origem e destino primeiro.'; read -r -p 'Enter...'; return; }
+  adb_ready || { echo 'Conecte o ADB Wireless primeiro.'; read -r -p 'Enter...'; return; }
+  if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then echo 'Monitor já está ativo.'; sleep 2; return; fi
+  nohup bash "$0" --monitor >> "$LOG_FILE" 2>&1 </dev/null &
+  echo $! > "$PID_FILE"
+  echo 'Monitor iniciado em segundo plano.'; read -r -p 'Enter...'
+}
+stop_monitor() {
+  if [ -f "$PID_FILE" ]; then kill "$(cat "$PID_FILE")" 2>/dev/null || true; rm -f "$PID_FILE"; fi
+  echo 'Parada solicitada.'; sleep 2
+}
+install_boot_helper() {
+  mkdir -p "$HOME/.termux/boot"
+  cat > "$HOME/.termux/boot/eclipse-bypass" <<'BOOT'
+#!/data/data/com.termux/files/usr/bin/bash
+sleep 25
+BASE_DIR="${HOME}/.passer-termux"
+[ -f "$BASE_DIR/config" ] || exit 0
+nohup bash "$HOME/ECLIPSE-BYPASS" --monitor >> "$BASE_DIR/monitor.log" 2>&1 </dev/null &
+BOOT
+  chmod +x "$HOME/.termux/boot/eclipse-bypass"
+  echo 'Boot configurado. Coloque ECLIPSE-BYPASS em ~/ECLIPSE-BYPASS e instale/abra Termux:Boot.'
+  read -r -p 'Enter...'
+}
+show_log() { header; tail -n 60 "$LOG_FILE" 2>/dev/null || echo 'Sem registros.'; read -r -p 'Enter...'; }
+show_devices() { header; adb devices; read -r -p 'Enter...'; }
+
+main_menu() {
+  while :; do
+    header; load_config
+    echo "Origem: ${SOURCE_VERSION:-não definida} | Destino: ${DEST_VERSION:-não definido}"
+    echo
+    echo '1) Parear/conectar ADB Wireless'
+    echo '2) Escolher FF de origem e destino'
+    echo '3) Iniciar monitoramento automático'
+    echo '4) Parar monitoramento'
+    echo '5) Configurar inicialização com Termux:Boot'
+    echo '6) Ver log'
+    echo '7) Ver dispositivos ADB'
+    echo '0) Sair'
+    read -r -p 'Escolha: ' choice
+    case "$choice" in
+      1) pair_device ;; 2) choose_games ;; 3) start_monitor ;; 4) stop_monitor ;;
+      5) install_boot_helper ;; 6) show_log ;; 7) show_devices ;; 0) exit 0 ;;
+      *) echo 'Opção inválida'; sleep 1 ;;
+    esac
+  done
+}
+
+if [ "${1:-}" = '--monitor' ]; then monitor_loop; exit $?; fi
+install_dependencies
+auth_login
+main_menu
