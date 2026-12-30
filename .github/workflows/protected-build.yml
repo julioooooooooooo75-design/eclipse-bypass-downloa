@@ -1,5 +1,4 @@
-name: Build protected ECLIPSE BYPASS
-# Rebuild latest private source changes
+name: Build ECLIPSE BYPASS distribution
 
 on:
   workflow_dispatch:
@@ -31,16 +30,25 @@ jobs:
           path: source
           persist-credentials: false
 
-      - name: Prepare protected distribution
+      - name: Package source without changing embedded Python
         shell: bash
         run: |
           set -Eeuo pipefail
           test -s source/eclipse_bypass.sh
-          npm install --global bash-obfuscate@1.2.1
+          bash -n source/eclipse_bypass.sh
+          python3 - <<'PY'
+          import ast, pathlib, re
+          s = pathlib.Path("source/eclipse_bypass.sh").read_text()
+          blocks = re.findall(r"<<'PY'\n(.*?)\nPY", s, re.S)
+          if not blocks:
+              raise SystemExit("No embedded Python blocks found")
+          for i, block in enumerate(blocks, 1):
+              compile(block, f"embedded-python-{i}", "exec")
+          print(f"Validated {len(blocks)} embedded Python blocks")
+          PY
           mkdir -p public/dist
-          bash-obfuscate source/eclipse_bypass.sh --out public/dist/ECLIPSE-BYPASS
-          chmod 700 public/dist/ECLIPSE-BYPASS
-          bash -n public/dist/ECLIPSE-BYPASS
+          base64 -w0 source/eclipse_bypass.sh > public/dist/ECLIPSE-BYPASS
+          test -s public/dist/ECLIPSE-BYPASS
 
       - name: Publish distribution
         shell: bash
@@ -54,5 +62,5 @@ jobs:
             echo "No distribution changes."
             exit 0
           fi
-          git commit -m "Publish protected ECLIPSE BYPASS distribution"
+          git commit -m "Publish ECLIPSE BYPASS package"
           git push origin HEAD:main
