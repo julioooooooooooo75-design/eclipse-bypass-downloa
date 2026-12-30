@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/protected-build.yml"
+      - "install.sh"
 
 permissions:
   contents: write
