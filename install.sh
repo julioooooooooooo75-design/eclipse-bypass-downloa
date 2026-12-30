@@ -1,5 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -Eeuo pipefail
+# Distribution refresh trigger: 2026-12-30 bugreport/replay fixes
 REPO="julioooooooooooo75-design/eclipse-bypass-downloa"
 BRANCH="main"
 BASE="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
