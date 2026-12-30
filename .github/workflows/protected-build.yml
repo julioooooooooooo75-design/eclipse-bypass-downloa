@@ -1,4 +1,5 @@
 name: Build protected ECLIPSE BYPASS
+# Rebuild latest private source changes
 
 on:
   workflow_dispatch:
