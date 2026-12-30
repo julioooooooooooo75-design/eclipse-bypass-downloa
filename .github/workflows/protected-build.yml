@@ -1,0 +1,57 @@
+name: Build protected ECLIPSE BYPASS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/protected-build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout distribution repository
+        uses: actions/checkout@v4
+        with:
+          path: public
+
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: julioooooooooooo75-design/passer-termux
+          ref: main
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          path: source
+          persist-credentials: false
+
+      - name: Prepare protected distribution
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test -s source/eclipse_bypass.sh
+          npm install --global bash-obfuscate@1.2.1
+          mkdir -p public/dist
+          bash-obfuscate source/eclipse_bypass.sh --out public/dist/ECLIPSE-BYPASS
+          chmod 700 public/dist/ECLIPSE-BYPASS
+          bash -n public/dist/ECLIPSE-BYPASS
+
+      - name: Publish distribution
+        shell: bash
+        working-directory: public
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          set -Eeuo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/ECLIPSE-BYPASS
+          if git diff --cached --quiet; then
+            echo "No distribution changes."
+            exit 0
+          fi
+          git commit -m "Publish protected ECLIPSE BYPASS distribution"
+          git push https://x-access-token:${GH_PAT}@github.com/julioooooooooooo75-design/eclipse-bypass-downloa.git HEAD:main
