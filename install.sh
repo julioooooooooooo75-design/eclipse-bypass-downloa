@@ -1,17 +1,26 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -Eeuo pipefail
-# Distribution refresh trigger: 2026-12-30 bugreport/replay fixes — parser correction
-REPO="julioooooooooooo75-design/eclipse-bypass-downloa"
+
+REPO="julioooooooooooo75-design/passer-termux"
 BRANCH="main"
 BASE="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
 APP_DIR="$HOME/.passer-termux"
 
+echo "[*] Instalando dependências..."
 pkg update -y
 pkg install -y curl jq android-tools python coreutils
+
+echo "[*] Preparando diretório $APP_DIR..."
 mkdir -p "$APP_DIR"
-curl -fL "$BASE/dist/ECLIPSE-BYPASS" -o "$APP_DIR/ECLIPSE-BYPASS.b64"
-base64 -d "$APP_DIR/ECLIPSE-BYPASS.b64" > "$APP_DIR/ECLIPSE-BYPASS.tmp"
-bash -n "$APP_DIR/ECLIPSE-BYPASS.tmp"
-mv "$APP_DIR/ECLIPSE-BYPASS.tmp" "$APP_DIR/ECLIPSE-BYPASS"
+
+echo "[*] Baixando eclipse_bypass.sh..."
+curl -fL "$BASE/eclipse_bypass.sh" -o "$APP_DIR/ECLIPSE-BYPASS"
 chmod 700 "$APP_DIR/ECLIPSE-BYPASS"
-exec bash "$APP_DIR/ECLIPSE-BYPASS" </dev/tty
+
+echo "[*] Criando alias 'eclipse'..."
+if ! grep -q "alias eclipse=" "$HOME/.bashrc" 2>/dev/null; then
+  echo 'alias eclipse="$HOME/.passer-termux/ECLIPSE-BYPASS"' >> "$HOME/.bashrc"
+fi
+
+echo "[*] Iniciando ECLIPSE BYPASS..."
+exec bash "$APP_DIR/ECLIPSE-BYPASS"
